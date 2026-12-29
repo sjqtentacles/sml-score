@@ -19,9 +19,18 @@ struct
 
   fun rdU16 (s, i) = ordAt (s, i) * 256 + ordAt (s, i + 1)
   fun rdU24 (s, i) = ordAt (s, i) * 65536 + ordAt (s, i + 1) * 256 + ordAt (s, i + 2)
-  fun rdU32 (s, i) =
-    ordAt (s, i) * 16777216 + ordAt (s, i + 1) * 65536
-    + ordAt (s, i + 2) * 256 + ordAt (s, i + 3)
+  (* A 32-bit length, which must not exceed `avail`. The top byte is tested
+     first because a value of 2^31 or more overflows a 32-bit int. *)
+  fun rdLen (s, i, avail) =
+    let
+      val n =
+        if ordAt (s, i) >= 0x80 then avail + 1
+        else ordAt (s, i) * 16777216 + ordAt (s, i + 1) * 65536
+             + ordAt (s, i + 2) * 256 + ordAt (s, i + 3)
+    in
+      if n > avail then raise Malformed "length exceeds the bytes remaining"
+      else n
+    end
 
   fun signedByte b = if b >= 128 then b - 256 else b
   fun byteOfSigned n = byte ((n + 256) mod 256)
@@ -44,6 +53,7 @@ struct
   (* ---------------- VLQ ---------------- *)
   fun writeVLQ n =
     if n < 0 then raise Malformed "writeVLQ: negative"
+    else if n > 0x0FFFFFFF then raise Malformed "writeVLQ: over four bytes"
     else
       let
         (* seven-bit groups, most significant first *)
@@ -63,7 +73,7 @@ struct
   fun readVLQ s i =
     let
       fun go (i, acc, count) =
-        if i >= String.size s orelse count >= 5 then NONE
+        if i >= String.size s orelse count >= 4 then NONE
         else
           let
             val b = ordAt (s, i)
@@ -111,11 +121,27 @@ struct
 
   fun ntracks ({ tracks, ... } : smf) = List.length tracks
 
+  (* ---------------- write range checks ---------------- *)
+  fun inRange what (lo, hi) n =
+    if n < lo orelse n > hi then raise Malformed ("write: " ^ what ^ " out of range")
+    else n
+
+  fun data7 n = byte (inRange "data byte" (0, 127) n)
+  fun byte8 what n = byte (inRange what (0, 255) n)
+  fun status hi chan = byte (hi + inRange "channel" (0, 15) chan)
+
+  (* The file stores log2 of the denominator. *)
+  fun denLog2 den =
+    let val e = ilog2 den
+    in if den >= 1 andalso pow2 e = den then e
+       else raise Malformed "write: time signature denominator not a power of two"
+    end
+
   (* ---------------- meta encode ---------------- *)
   (* returns (typeByte, payload) *)
   fun encMeta m =
     case m of
-        SequenceNumber n => (0x00, u16 n)
+        SequenceNumber n => (0x00, u16 (inRange "sequence number" (0, 65535) n))
       | Text s           => (0x01, s)
       | Copyright s      => (0x02, s)
       | TrackName s      => (0x03, s)
@@ -123,30 +149,32 @@ struct
       | Lyric s          => (0x05, s)
       | Marker s         => (0x06, s)
       | CuePoint s       => (0x07, s)
-      | ChannelPrefix n  => (0x20, byte n)
+      | ChannelPrefix n  => (0x20, byte8 "channel prefix" n)
       | EndOfTrack       => (0x2F, "")
-      | SetTempo t       => (0x51, u24 t)
+      | SetTempo t       => (0x51, u24 (inRange "tempo" (0, 0xFFFFFF) t))
       | SMPTEOffset raw  => (0x54, raw)
       | TimeSignature { num, den, clocks, notes32 } =>
-          (0x58, byte num ^ byte (ilog2 den) ^ byte clocks ^ byte notes32)
+          (0x58, byte8 "time signature" num ^ byte (denLog2 den)
+                 ^ byte8 "time signature" clocks ^ byte8 "time signature" notes32)
       | KeySignature { sf, minor } =>
-          (0x59, byteOfSigned sf ^ byte (if minor then 1 else 0))
+          (0x59, byteOfSigned (inRange "key signature" (~128, 127) sf) ^ byte (if minor then 1 else 0))
       | SequencerSpecific raw => (0x7F, raw)
-      | UnknownMeta (t, raw)  => (t, raw)
+      | UnknownMeta (t, raw)  => (inRange "meta type" (0, 127) t, raw)
 
   (* ---------------- event encode ---------------- *)
   fun encEvent ev =
     case ev of
-        NoteOff { chan, note, vel } => byte (0x80 + chan) ^ byte note ^ byte vel
-      | NoteOn { chan, note, vel }  => byte (0x90 + chan) ^ byte note ^ byte vel
+        NoteOff { chan, note, vel } => status 0x80 chan ^ data7 note ^ data7 vel
+      | NoteOn { chan, note, vel }  => status 0x90 chan ^ data7 note ^ data7 vel
       | KeyPressure { chan, note, pressure } =>
-          byte (0xA0 + chan) ^ byte note ^ byte pressure
+          status 0xA0 chan ^ data7 note ^ data7 pressure
       | ControlChange { chan, ctrl, value } =>
-          byte (0xB0 + chan) ^ byte ctrl ^ byte value
-      | ProgramChange { chan, program } => byte (0xC0 + chan) ^ byte program
-      | ChannelPressure { chan, pressure } => byte (0xD0 + chan) ^ byte pressure
+          status 0xB0 chan ^ data7 ctrl ^ data7 value
+      | ProgramChange { chan, program } => status 0xC0 chan ^ data7 program
+      | ChannelPressure { chan, pressure } => status 0xD0 chan ^ data7 pressure
       | PitchBend { chan, value } =>
-          byte (0xE0 + chan) ^ byte (value mod 128) ^ byte (value div 128)
+          let val v = inRange "pitch bend" (0, 16383) value
+          in status 0xE0 chan ^ byte (v mod 128) ^ byte (v div 128) end
       | SysEx data => byte 0xF0 ^ writeVLQ (String.size data) ^ data
       | Meta m =>
           let val (t, payload) = encMeta m
@@ -164,8 +192,9 @@ struct
   fun write ({ format, division, tracks } : smf) =
     let
       val header =
-        "MThd" ^ u32 6 ^ u16 format ^ u16 (List.length tracks)
-        ^ u16 ((division + 65536) mod 65536)
+        "MThd" ^ u32 6 ^ u16 (inRange "format" (0, 65535) format)
+        ^ u16 (inRange "track count" (0, 65535) (List.length tracks))
+        ^ u16 ((inRange "division" (~32768, 65535) division + 65536) mod 65536)
     in
       header ^ String.concat (List.map encTrack tracks)
     end
@@ -187,7 +216,8 @@ struct
         | 0x51 => SetTempo (if n >= 3 then rdU24 (data, 0) else 0)
         | 0x54 => SMPTEOffset data
         | 0x58 =>
-            if n >= 4 then
+            (* a denominator over 2^30 does not fit every int; keep it raw *)
+            if n >= 4 andalso ordAt (data, 1) <= 30 then
               TimeSignature { num = ordAt (data, 0), den = pow2 (ordAt (data, 1)),
                               clocks = ordAt (data, 2), notes32 = ordAt (data, 3) }
             else UnknownMeta (t, data)
@@ -201,16 +231,24 @@ struct
     end
 
   (* ---------------- track parse (running status) ---------------- *)
-  (* parse events in s[pos, endPos) ; `running` is the last channel status. *)
+  (* parse events in s[pos, endPos) ; `running` is the last channel status.
+     endPos is at most size s, and no event may read past it. *)
   fun parseEvents (s, pos, endPos, running, acc) =
     if pos >= endPos then List.rev acc
     else
       let
-        val (delta, p1) =
-          case readVLQ s pos of
-              SOME r => r
-            | NONE => raise Malformed "truncated delta-time"
-        val b0 = ordAt (s, p1)
+        fun byteAt i =
+          if i < endPos then ordAt (s, i) else raise Malformed "truncated event"
+        fun vlqAt what i =
+          case readVLQ s i of
+              SOME (r as (_, next)) =>
+                if next <= endPos then r else raise Malformed ("truncated " ^ what)
+            | NONE => raise Malformed ("truncated " ^ what)
+        fun payload (i, len) =
+          if len <= endPos - i then String.substring (s, i, len)
+          else raise Malformed "truncated event"
+        val (delta, p1) = vlqAt "delta-time" pos
+        val b0 = byteAt p1
         (* determine status byte and where data begins *)
         val (status, dataPos, running') =
           if b0 >= 0x80 then (b0, p1 + 1, if b0 < 0xF0 then SOME b0 else NONE)
@@ -218,7 +256,9 @@ struct
             (case running of
                  SOME r => (r, p1, SOME r)
                | NONE => raise Malformed "running status with no prior status")
-        fun d i = ordAt (s, dataPos + i)
+        fun d i =
+          let val b = byteAt (dataPos + i)
+          in if b < 0x80 then b else raise Malformed "data byte >= 0x80" end
       in
         if status >= 0x80 andalso status <= 0xEF then
           let
@@ -239,20 +279,18 @@ struct
           end
         else if status = 0xF0 orelse status = 0xF7 then
           let
-            val (len, lp) =
-              case readVLQ s dataPos of
-                  SOME r => r | NONE => raise Malformed "truncated sysex length"
-            val data = String.substring (s, lp, len)
+            val (len, lp) = vlqAt "sysex length" dataPos
+            val data = payload (lp, len)
           in
             parseEvents (s, lp + len, endPos, NONE, (delta, SysEx data) :: acc)
           end
         else if status = 0xFF then
           let
-            val mtype = ordAt (s, dataPos)
-            val (len, lp) =
-              case readVLQ s (dataPos + 1) of
-                  SOME r => r | NONE => raise Malformed "truncated meta length"
-            val data = String.substring (s, lp, len)
+            val mtype = byteAt dataPos
+            val () = if mtype < 0x80 then ()
+                     else raise Malformed "meta type >= 0x80"
+            val (len, lp) = vlqAt "meta length" (dataPos + 1)
+            val data = payload (lp, len)
             val ev = Meta (decMeta (mtype, data))
             val acc' = (delta, ev) :: acc
           in
@@ -271,7 +309,8 @@ struct
       val () = if total < 14 then raise Malformed "file too short" else ()
       val () = if String.substring (s, 0, 4) <> "MThd"
                then raise Malformed "missing MThd" else ()
-      val hlen = rdU32 (s, 4)
+      val hlen = rdLen (s, 4, total - 8)
+      val () = if hlen < 6 then raise Malformed "header too short" else ()
       val format = rdU16 (s, 8)
       val nt = rdU16 (s, 10)
       val divRaw = rdU16 (s, 12)
@@ -281,12 +320,12 @@ struct
 
       fun readChunks (pos, remaining, acc) =
         if remaining <= 0 then List.rev acc
-        else if pos + 8 > total then List.rev acc
+        else if pos + 8 > total then raise Malformed "fewer tracks than declared"
         else
           let
             val id = String.substring (s, pos, 4)
-            val len = rdU32 (s, pos + 4)
             val bodyStart = pos + 8
+            val len = rdLen (s, pos + 4, total - bodyStart)
             val bodyEnd = bodyStart + len
           in
             if id = "MTrk" then

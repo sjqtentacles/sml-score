@@ -22,10 +22,12 @@ sig
   exception Malformed of string
 
   (* ---- variable-length quantities (canonical SMF VLQ) ---- *)
-  (* writeVLQ n: the canonical big-endian 7-bit encoding of n >= 0. *)
+  (* writeVLQ n: the canonical big-endian 7-bit encoding of n in
+     0..0x0FFFFFFF (at most four bytes); raises Malformed otherwise. *)
   val writeVLQ : int -> string
   (* readVLQ s i: decode a VLQ starting at index i, returning the value and
-     the index just past it, or NONE if the bytes are truncated. *)
+     the index just past it, or NONE if the bytes are truncated or the
+     quantity is longer than four bytes. *)
   val readVLQ  : string -> int -> (int * int) option
 
   (* ---- meta events ---- *)
@@ -43,6 +45,8 @@ sig
     | SetTempo of int                 (* microseconds per quarter note *)
     | SMPTEOffset of string           (* raw payload bytes *)
     | TimeSignature of { num : int, den : int, clocks : int, notes32 : int }
+                                      (* den: a power of two up to 2^30; a
+                                         larger one parses as UnknownMeta *)
     | KeySignature of { sf : int, minor : bool }   (* sf: -7..+7 *)
     | SequencerSpecific of string
     | UnknownMeta of int * string     (* type byte, raw payload *)
@@ -63,9 +67,11 @@ sig
   type smf = { format : int, division : int, tracks : track list }
 
   (* ---- read / write whole files ---- *)
-  (* parse a complete SMF (MThd + MTrk chunks); raises Malformed on bad input. *)
+  (* parse a complete SMF (MThd + MTrk chunks); raises Malformed on bad input,
+     including truncated events or chunks and missing tracks. *)
   val parse : string -> smf
-  (* serialize an SMF to bytes (MThd header + one MTrk per track). *)
+  (* serialize an SMF to bytes (MThd header + one MTrk per track);
+     raises Malformed if a field is outside the range the file can store. *)
   val write : smf -> string
 
   (* ---- helpers ---- *)
