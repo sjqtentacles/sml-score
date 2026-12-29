@@ -199,7 +199,7 @@ tools/polybuild  Poly/ML build wrapper
 
 ## Tests
 
-89 deterministic checks: exact rational reduction and arithmetic; note-value to
+91 deterministic checks: exact rational reduction and arithmetic; note-value to
 tick conversion at PPQ 480 (quarter = 480, dotted-quarter = 720, three
 triplet-eighths sum to one quarter = 480); transposition via `sml-music`
 (C4 + a major third = E4); chord and scale construction (C major triad =
