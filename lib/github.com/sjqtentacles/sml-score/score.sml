@@ -14,10 +14,14 @@ struct
     type t = int * int            (* (num, den), reduced, den > 0 *)
     exception DivZero
 
+    (* Products of numerators and denominators can exceed `int` even when the
+       reduced result fits, so they are formed as LargeInt. *)
+    val large = LargeInt.fromInt
+
     fun gcd (a, 0) = a
       | gcd (a, b) = gcd (b, a mod b)
 
-    fun reduce (n, d) =
+    fun reduce (n : LargeInt.int, d : LargeInt.int) =
       if d = 0 then raise DivZero
       else
         let
@@ -27,19 +31,22 @@ struct
           val g = gcd (abs n, d)
           val g = if g = 0 then 1 else g
         in
-          (n div g, d div g)
+          (LargeInt.toInt (n div g), LargeInt.toInt (d div g))
         end
 
-    fun rat (n, d) = reduce (n, d)
+    fun rat (n, d) = reduce (large n, large d)
     fun fromInt n = (n, 1)
     fun num (n, _) = n
     fun den (_, d) = d
-    fun add ((a, b), (c, d)) = reduce (a * d + c * b, b * d)
-    fun sub ((a, b), (c, d)) = reduce (a * d - c * b, b * d)
-    fun mul ((a, b), (c, d)) = reduce (a * c, b * d)
+    fun cross ((a, b), (c, d)) = (large a * large d, large c * large b)
+    fun add (x as (_, b), y as (_, d)) =
+      let val (p, q) = cross (x, y) in reduce (p + q, large b * large d) end
+    fun sub (x as (_, b), y as (_, d)) =
+      let val (p, q) = cross (x, y) in reduce (p - q, large b * large d) end
+    fun mul ((a, b), (c, d)) = reduce (large a * large c, large b * large d)
     fun divide ((a, b), (c, d)) =
-      if c = 0 then raise DivZero else reduce (a * d, b * c)
-    fun compare ((a, b), (c, d)) = Int.compare (a * d, c * b)
+      if c = 0 then raise DivZero else reduce (large a * large d, large b * large c)
+    fun compare (x, y) = LargeInt.compare (cross (x, y))
     fun eq (x, y) = compare (x, y) = EQUAL
     fun toReal (n, d) = Real.fromInt n / Real.fromInt d
     (* leading '-' (not SML's '~') for negatives, matching the house style *)
@@ -65,9 +72,11 @@ struct
   fun triplet d = tuplet 3 2 d
 
   (* ---------------- ticks ---------------- *)
-  (* ticks = beats * ppq ; exact when ppq is divisible by the denominator. *)
+  (* ticks = beats * ppq, rounded down; exact when ppq is divisible by the
+     denominator. *)
   fun beatsToTicks ppq r =
-    (Rat.num r * ppq) div (Rat.den r)
+    LargeInt.toInt ((LargeInt.fromInt (Rat.num r) * LargeInt.fromInt ppq)
+                    div LargeInt.fromInt (Rat.den r))
   fun ticksToBeats ppq t = Rat.rat (t, ppq)
 
   (* ---------------- model ---------------- *)
@@ -108,8 +117,10 @@ struct
   fun slotDur (Rest d) = d
     | slotDur (Tone { dur, ... }) = dur
 
-  fun partBeats ({ slots, ... } : part) =
+  fun sumBeats slots =
     List.foldl (fn (s, acc) => Rat.add (acc, slotDur s)) (Rat.fromInt 0) slots
+
+  fun partBeats ({ slots, ... } : part) = sumBeats slots
 
   fun scoreBeats ({ parts, ... } : score) =
     List.foldl (fn (p, acc) =>
@@ -120,9 +131,12 @@ struct
   fun partTicks ppq p = beatsToTicks ppq (partBeats p)
   fun scoreTicks (sc as { ppq, ... } : score) = beatsToTicks ppq (scoreBeats sc)
 
+  exception Invalid of string
+
   (* seconds = beats * 60 / BPM (beats are quarter notes; BPM = quarters/min). *)
   fun scoreSeconds (sc as { tempo, ... } : score) =
-    Rat.toReal (scoreBeats sc) * 60.0 / Real.fromInt tempo
+    if tempo <= 0 then raise Invalid "tempo must be positive"
+    else Rat.toReal (scoreBeats sc) * 60.0 / Real.fromInt tempo
 
   fun noteCount ({ parts, ... } : score) =
     List.foldl
@@ -157,43 +171,58 @@ struct
     end
 
   (* a raw timed event before delta computation *)
-  (* kind: 0 = note-off (sorts first at a tick), 1 = note-on *)
-  type timed = { tick : int, kind : int, note : int, ev : Midi.event }
+  (* kind, in sorting order at a tick: 0 = note-off, 1 = either event of a tone
+     that rounds to zero ticks, 2 = note-on.
+     step: for kind 1, keeps each tone's on before its own off and before the
+     next tone; 0 otherwise. *)
+  type timed = { tick : int, kind : int, step : int, note : int, ev : Midi.event }
 
-  fun toneEvents ppq chan { tick0 } slot =
+  fun toneEvents chan { index, tick0, tick1 } slot =
     case slot of
         Rest _ => []
-      | Tone { pitches, dur, vel } =>
+      | Tone { pitches, vel, ... } =>
           let
-            val d = beatsToTicks ppq dur
+            val (onKind, offKind, onStep, offStep) =
+              if tick0 = tick1 then (1, 1, 2 * index, 2 * index + 1)
+              else (2, 0, 0, 0)
           in
             List.concat
               (List.map
                  (fn p =>
                     let val m = Music.toMidi p
-                    in [ { tick = tick0, kind = 1, note = m,
+                    in [ { tick = tick0, kind = onKind, step = onStep, note = m,
                            ev = Midi.NoteOn { chan = chan, note = m, vel = vel } },
-                         { tick = tick0 + d, kind = 0, note = m,
+                         { tick = tick1, kind = offKind, step = offStep, note = m,
                            ev = Midi.NoteOff { chan = chan, note = m, vel = 0 } } ]
                     end)
                  pitches)
           end
 
+  (* The position is carried in beats and each event placed from it, so that
+     rounding never accumulates. *)
   fun collectTimed ppq chan slots =
     let
-      fun go (_, []) = []
-        | go (t, s :: rest) =
-            let val d = beatsToTicks ppq (slotDur s)
-            in toneEvents ppq chan { tick0 = t } s @ go (t + d, rest) end
+      fun go (_, _, _, []) = []
+        | go (i, pos, t, s :: rest) =
+            let
+              val pos' = Rat.add (pos, slotDur s)
+              val t' = beatsToTicks ppq pos'
+            in
+              toneEvents chan { index = i, tick0 = t, tick1 = t' } s
+              @ go (i + 1, pos', t', rest)
+            end
     in
-      go (0, slots)
+      go (0, Rat.fromInt 0, 0, slots)
     end
 
   fun timedCmp (a : timed, b : timed) =
     case Int.compare (#tick a, #tick b) of
         EQUAL =>
           (case Int.compare (#kind a, #kind b) of
-               EQUAL => Int.compare (#note a, #note b)
+               EQUAL =>
+                 (case Int.compare (#step a, #step b) of
+                      EQUAL => Int.compare (#note a, #note b)
+                    | o3 => o3)
              | o2 => o2)
       | o1 => o1
 
@@ -232,14 +261,62 @@ struct
           (0, Midi.ProgramChange { chan = channel, program = program }) ]
       val body = partTrack ppq { name = name, channel = channel,
                                  program = program, slots = slots }
+      (* the track lasts as long as the part, trailing rests included *)
+      val last = List.foldl (fn ((delta, _), t) => t + delta) 0 body
+      val total = beatsToTicks ppq (sumBeats slots)
     in
-      head @ body @ [ (0, Midi.Meta Midi.EndOfTrack) ]
+      head @ body @ [ (total - last, Midi.Meta Midi.EndOfTrack) ]
+    end
+
+  (* Everything in a score that a MIDI file cannot hold. *)
+  fun validate ({ tempo, timeSig = { num, den }, ppq, parts } : score) =
+    let
+      fun intStr n = if n < 0 then "-" ^ Int.toString (~n) else Int.toString n
+      fun range what (lo, hi) n =
+        if n >= lo andalso n <= hi then []
+        else [ what ^ " " ^ intStr n ^ " is not in " ^ Int.toString lo ^ ".."
+               ^ Int.toString hi ]
+      fun isPow2 n = n = 1 orelse (n > 1 andalso n mod 2 = 0 andalso isPow2 (n div 2))
+      fun concatMapi f xs =
+        List.concat (ListPair.map f (List.tabulate (List.length xs, fn i => i + 1), xs))
+      fun checkSlot where' (i, slot) =
+        let
+          val here = where' ^ ", slot " ^ Int.toString i ^ ": "
+          val dur = if Rat.num (slotDur slot) >= 0 then []
+                    else [ here ^ "negative duration" ]
+        in
+          case slot of
+              Rest _ => dur
+            | Tone { pitches, vel, ... } =>
+                dur @ range (here ^ "velocity") (0, 127) vel
+                @ List.concat
+                    (List.map (range (here ^ "MIDI note") (0, 127) o Music.toMidi)
+                              pitches)
+        end
+      fun checkPart (i, { channel, program, slots, ... } : part) =
+        let val here = "part " ^ Int.toString i
+        in range (here ^ ": channel") (0, 15) channel
+           @ range (here ^ ": program") (0, 127) program
+           @ concatMapi (checkSlot here) slots
+        end
+    in
+      (* below 4 BPM the microseconds per quarter exceed the 24-bit field *)
+      range "tempo" (4, 60000000) tempo
+      @ range "ppq" (1, 32767) ppq
+      @ range "time signature numerator" (1, 255) num
+      @ (if isPow2 den then []
+         else [ "time signature denominator " ^ intStr den
+                ^ " is not a power of two" ])
+      @ concatMapi checkPart parts
     end
 
   fun toSmf (sc as { ppq, parts, ... } : score) =
-    { format = 1,
-      division = ppq,
-      tracks = conductorTrack sc :: List.map (partToTrack ppq) parts }
+    case validate sc of
+        problem :: _ => raise Invalid problem
+      | [] =>
+          { format = 1,
+            division = ppq,
+            tracks = conductorTrack sc :: List.map (partToTrack ppq) parts }
 
   fun toBytes sc = Midi.write (toSmf sc)
 

@@ -7,8 +7,11 @@
    Durations are exact rationals measured in quarter-note beats: a quarter
    note is `quarter` = 1, a half note is 2, an eighth is 1/2, and so on.
    Dotted values and tuplets are exact (a triplet eighth is 1/3 of a beat).
-   Given a ticks-per-quarter-note resolution (PPQ), a duration maps to an
-   exact integer number of MIDI ticks.
+   Given a ticks-per-quarter-note resolution (PPQ), a duration maps to a whole
+   number of MIDI ticks: exactly if its denominator divides the PPQ, otherwise
+   rounded down. In a part it is each event's position from the start that is
+   rounded, so an event is less than one tick early and the error never
+   accumulates.
 
    No FFI, threads, clock or randomness: identical inputs always produce
    identical outputs (and byte-identical .mid files) under MLton and
@@ -50,7 +53,7 @@ sig
   val triplet      : rational -> rational              (* tuplet 3 2 *)
 
   (* ---- duration <-> ticks ---- *)
-  val beatsToTicks : int -> rational -> int            (* ppq -> beats -> ticks *)
+  val beatsToTicks : int -> rational -> int            (* ppq -> beats -> ticks, rounded down *)
   val ticksToBeats : int -> int -> rational            (* ppq -> ticks -> beats *)
 
   (* ---- model ---- *)
@@ -79,15 +82,25 @@ sig
   val scoreBeats   : score -> rational    (* length of the longest part *)
   val partTicks    : int -> part -> int
   val scoreTicks   : score -> int
-  val scoreSeconds : score -> real
+  val scoreSeconds : score -> real        (* raises Invalid if tempo <= 0 *)
   val noteCount    : score -> int         (* total sounding notes (chord = many) *)
 
   (* ---- MIDI rendering (built on sml-midi) ---- *)
+  exception Invalid of string
+  (* Everything that keeps a score from being written as MIDI; [] if nothing
+     does. Requires tempo 4..60000000, ppq 1..32767, a time signature of
+     1..255 over a power of two, channels 0..15, programs, velocities and MIDI
+     notes 0..127, and no negative durations. *)
+  val validate  : score -> string list
   (* absolute-tick note-on/off events for a part, stably ordered by
-     (tick, off-before-on, note). *)
+     (tick, off-before-on, note). A tone that rounds to zero ticks has its on
+     just before its own off, between the other offs and ons of that tick.
+     Neither this nor partTrack checks its arguments. *)
   val absEvents : int -> part -> (int * Midi.event) list
   (* delta-time track of note-on/off events only (no meta). *)
   val partTrack : int -> part -> Midi.track
+  (* These raise Invalid with the first problem `validate` reports. Each
+     part's track ends at its partTicks, trailing rests included. *)
   val toSmf     : score -> Midi.smf
   val toBytes   : score -> string
 
