@@ -192,7 +192,7 @@ examples/
   (assets/demo.mid is written by `make example`)
 test/
   harness.sml    shared assertion harness
-  test.sml       rational / tick / transpose / event / .mid vectors (89 checks)
+  test.sml       rational / tick / transpose / event / .mid vectors (91 checks)
   entry.sml / main.sml
 tools/polybuild  Poly/ML build wrapper
 ```

@@ -49,7 +49,9 @@ sig
                                          larger one parses as UnknownMeta *)
     | KeySignature of { sf : int, minor : bool }   (* sf: -7..+7 *)
     | SequencerSpecific of string
-    | UnknownMeta of int * string     (* type byte, raw payload *)
+    | UnknownMeta of int * string     (* type byte, raw payload; also a known
+                                         fixed-length type whose payload is too
+                                         short; surplus bytes are ignored *)
 
   (* ---- channel-voice / system events ---- *)
   datatype event =
@@ -60,7 +62,9 @@ sig
     | ProgramChange  of { chan : int, program : int }
     | ChannelPressure of { chan : int, pressure : int }
     | PitchBend      of { chan : int, value : int }   (* 0..16383, center 8192 *)
-    | SysEx          of string
+    | SysEx          of string        (* status F0; the bytes after the length *)
+    | SysExEscape    of string        (* status F7: a sysex continuation packet
+                                         or an escape for arbitrary bytes *)
     | Meta           of meta
 
   type track = (int * event) list     (* (delta-time in ticks, event) *)

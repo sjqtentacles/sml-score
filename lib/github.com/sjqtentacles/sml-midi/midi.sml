@@ -114,6 +114,7 @@ struct
     | ChannelPressure of { chan : int, pressure : int }
     | PitchBend      of { chan : int, value : int }
     | SysEx          of string
+    | SysExEscape    of string
     | Meta           of meta
 
   type track = (int * event) list
@@ -176,6 +177,7 @@ struct
           let val v = inRange "pitch bend" (0, 16383) value
           in status 0xE0 chan ^ byte (v mod 128) ^ byte (v div 128) end
       | SysEx data => byte 0xF0 ^ writeVLQ (String.size data) ^ data
+      | SysExEscape data => byte 0xF7 ^ writeVLQ (String.size data) ^ data
       | Meta m =>
           let val (t, payload) = encMeta m
           in byte 0xFF ^ byte t ^ writeVLQ (String.size payload) ^ payload end
@@ -200,10 +202,16 @@ struct
     end
 
   (* ---------------- meta decode ---------------- *)
+  (* A fixed-length meta that is too short stays raw, so that writing it back
+     gives the same bytes. That includes the empty sequence number. In one that
+     is too long the surplus is ignored, as SMF 1.0 asks. *)
   fun decMeta (t, data) =
-    let val n = String.size data in
+    let
+      val n = String.size data
+      fun fixed (len, f) = if n >= len then f () else UnknownMeta (t, data)
+    in
       case t of
-          0x00 => SequenceNumber (if n >= 2 then rdU16 (data, 0) else 0)
+          0x00 => fixed (2, fn () => SequenceNumber (rdU16 (data, 0)))
         | 0x01 => Text data
         | 0x02 => Copyright data
         | 0x03 => TrackName data
@@ -211,9 +219,9 @@ struct
         | 0x05 => Lyric data
         | 0x06 => Marker data
         | 0x07 => CuePoint data
-        | 0x20 => ChannelPrefix (if n >= 1 then ordAt (data, 0) else 0)
+        | 0x20 => fixed (1, fn () => ChannelPrefix (ordAt (data, 0)))
         | 0x2F => EndOfTrack
-        | 0x51 => SetTempo (if n >= 3 then rdU24 (data, 0) else 0)
+        | 0x51 => fixed (3, fn () => SetTempo (rdU24 (data, 0)))
         | 0x54 => SMPTEOffset data
         | 0x58 =>
             (* a denominator over 2^30 does not fit every int; keep it raw *)
@@ -222,10 +230,9 @@ struct
                               clocks = ordAt (data, 2), notes32 = ordAt (data, 3) }
             else UnknownMeta (t, data)
         | 0x59 =>
-            if n >= 2 then
+            fixed (2, fn () =>
               KeySignature { sf = signedByte (ordAt (data, 0)),
-                             minor = (ordAt (data, 1) = 1) }
-            else UnknownMeta (t, data)
+                             minor = (ordAt (data, 1) = 1) })
         | 0x7F => SequencerSpecific data
         | _ => UnknownMeta (t, data)
     end
@@ -281,8 +288,9 @@ struct
           let
             val (len, lp) = vlqAt "sysex length" dataPos
             val data = payload (lp, len)
+            val ev = if status = 0xF0 then SysEx data else SysExEscape data
           in
-            parseEvents (s, lp + len, endPos, NONE, (delta, SysEx data) :: acc)
+            parseEvents (s, lp + len, endPos, NONE, (delta, ev) :: acc)
           end
         else if status = 0xFF then
           let

@@ -20,7 +20,8 @@ sig
   type pitch
 
   (* ---- construction / parsing / naming ---- *)
-  (* parse scientific pitch notation: "C4", "F#3", "Bb5", "C-1", "Dbb0". *)
+  (* parse scientific pitch notation: "C4", "F#3", "Bb5", "C-1", "Dbb0".
+     NONE if malformed or the octave has more than three significant digits. *)
   val parseNote      : string -> pitch option
   val noteName       : pitch -> string      (* e.g. "F#3" (round-trips parseNote) *)
   val pitchClassName : pitch -> string      (* name without octave, e.g. "F#" *)
@@ -62,7 +63,10 @@ sig
     | Ionian | Dorian | Phrygian | Lydian | Mixolydian | Aeolian | Locrian
     | MajorPentatonic | MinorPentatonic | Chromatic | WholeTone
   (* one octave of the scale (no repeated top note); diatonic scales are
-     spelled with consecutive letters (so F major contains Bb, not A#). *)
+     spelled with consecutive letters (so F major contains Bb, not A#), and
+     pentatonic scales on the matching letters (Bb C D F G). Chromatic and
+     WholeTone keep the root as given and spell the other notes in flats when
+     the root is flat, in sharps otherwise. *)
   val scale : pitch -> scaleType -> pitch list
 
   (* ---- chords ---- *)
@@ -81,6 +85,9 @@ sig
   val keySignature   : pitch -> int
   val relativeMinor  : pitch -> pitch        (* down a minor third *)
   val relativeMajor  : pitch -> pitch        (* up a minor third *)
-  (* twelve pitches ascending by perfect fifths starting from the argument. *)
+  (* twelve pitches ascending by perfect fifths starting from the argument, each
+     spelled as the tonic of a major key with at most six sharps or flats (C G D
+     A E B F# Db Ab Eb Bb F). They span over six octaves: from C4 the last one
+     is MIDI 137, above the MIDI range. *)
   val circleOfFifths : pitch -> pitch list
 end

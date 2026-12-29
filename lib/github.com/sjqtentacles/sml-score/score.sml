@@ -349,6 +349,7 @@ struct
       | Midi.ChannelPressure { chan, pressure } => (0xD0 + chan, [pressure])
       | Midi.PitchBend { chan, value } => (0xE0 + chan, [value mod 128, value div 128])
       | Midi.SysEx _ => (0xF0, [])
+      | Midi.SysExEscape _ => (0xF7, [])
       | Midi.Meta _ => (0xFF, [])
 
   (* label common note values; fall back to the fraction *)

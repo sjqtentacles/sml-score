@@ -293,6 +293,10 @@ struct
       val () = checkRat "mul" ("1", ratOr (fn () => R.mul (long, R.rat (840, 4474681))))
       val () = checkBool "compare"
                  (true, (R.compare (long, R.rat (4474680, 839)) = LESS) handle Overflow => false)
+
+      val () = section "eventStatusData: system events"
+      val () = checkString "SysEx" ("0 240 []", evStr (0, Midi.SysEx "\001\247"))
+      val () = checkString "SysExEscape" ("0 247 []", evStr (0, Midi.SysExEscape "\001\247"))
     in
       Harness.run ()
     end
