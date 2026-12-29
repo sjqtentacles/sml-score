@@ -21,7 +21,7 @@ struct
     fun gcd (a, 0) = a
       | gcd (a, b) = gcd (b, a mod b)
 
-    fun reduce (n : LargeInt.int, d : LargeInt.int) =
+    fun reduceLarge (n : LargeInt.int, d : LargeInt.int) =
       if d = 0 then raise DivZero
       else
         let
@@ -31,8 +31,11 @@ struct
           val g = gcd (abs n, d)
           val g = if g = 0 then 1 else g
         in
-          (LargeInt.toInt (n div g), LargeInt.toInt (d div g))
+          (n div g, d div g)
         end
+
+    fun reduce nd =
+      let val (n, d) = reduceLarge nd in (LargeInt.toInt n, LargeInt.toInt d) end
 
     fun rat (n, d) = reduce (large n, large d)
     fun fromInt n = (n, 1)
@@ -74,9 +77,9 @@ struct
   (* ---------------- ticks ---------------- *)
   (* ticks = beats * ppq, rounded down; exact when ppq is divisible by the
      denominator. *)
+  fun largeToTicks ppq (n, d) = LargeInt.toInt ((n * LargeInt.fromInt ppq) div d)
   fun beatsToTicks ppq r =
-    LargeInt.toInt ((LargeInt.fromInt (Rat.num r) * LargeInt.fromInt ppq)
-                    div LargeInt.fromInt (Rat.den r))
+    largeToTicks ppq (Rat.large (Rat.num r), Rat.large (Rat.den r))
   fun ticksToBeats ppq t = Rat.rat (t, ppq)
 
   (* ---------------- model ---------------- *)
@@ -122,13 +125,22 @@ struct
 
   fun partBeats ({ slots, ... } : part) = sumBeats slots
 
+  (* A position in a part, in beats. The common denominator of many different
+     tuplets may not fit an int, so it is not a Rat.t. *)
+  val start = (0, 1) : LargeInt.int * LargeInt.int
+  fun advance ((n, d), slot) =
+    let val r = slotDur slot
+        val (n', d') = (Rat.large (Rat.num r), Rat.large (Rat.den r))
+    in Rat.reduceLarge (n * d' + n' * d, d * d') end
+
   fun scoreBeats ({ parts, ... } : score) =
     List.foldl (fn (p, acc) =>
                    let val b = partBeats p
                    in if Rat.compare (b, acc) = GREATER then b else acc end)
                (Rat.fromInt 0) parts
 
-  fun partTicks ppq p = beatsToTicks ppq (partBeats p)
+  fun partTicks ppq ({ slots, ... } : part) =
+    largeToTicks ppq (List.foldl (fn (s, pos) => advance (pos, s)) start slots)
   fun scoreTicks (sc as { ppq, ... } : score) = beatsToTicks ppq (scoreBeats sc)
 
   exception Invalid of string
@@ -205,14 +217,14 @@ struct
       fun go (_, _, _, []) = []
         | go (i, pos, t, s :: rest) =
             let
-              val pos' = Rat.add (pos, slotDur s)
-              val t' = beatsToTicks ppq pos'
+              val pos' = advance (pos, s)
+              val t' = largeToTicks ppq pos'
             in
               toneEvents chan { index = i, tick0 = t, tick1 = t' } s
               @ go (i + 1, pos', t', rest)
             end
     in
-      go (0, Rat.fromInt 0, 0, slots)
+      go (0, start, 0, slots)
     end
 
   fun timedCmp (a : timed, b : timed) =
@@ -254,18 +266,18 @@ struct
         (0, Midi.Meta Midi.EndOfTrack) ]
     end
 
-  fun partToTrack ppq ({ name, channel, program, slots } : part) =
+  fun partToTrack ppq (part as { name, channel, program, ... } : part) =
     let
       val head =
         [ (0, Midi.Meta (Midi.TrackName name)),
           (0, Midi.ProgramChange { chan = channel, program = program }) ]
-      val body = partTrack ppq { name = name, channel = channel,
-                                 program = program, slots = slots }
-      (* the track lasts as long as the part, trailing rests included *)
+      val body = partTrack ppq part
+      (* The track lasts as long as the part, trailing rests included. After a
+         negative rest its last event may be later than that. *)
       val last = List.foldl (fn ((delta, _), t) => t + delta) 0 body
-      val total = beatsToTicks ppq (sumBeats slots)
+      val total = partTicks ppq part
     in
-      head @ body @ [ (total - last, Midi.Meta Midi.EndOfTrack) ]
+      head @ body @ [ (Int.max (total - last, 0), Midi.Meta Midi.EndOfTrack) ]
     end
 
   (* Everything in a score that a MIDI file cannot hold. *)
@@ -279,16 +291,21 @@ struct
       fun isPow2 n = n = 1 orelse (n > 1 andalso n mod 2 = 0 andalso isPow2 (n div 2))
       fun concatMapi f xs =
         List.concat (ListPair.map f (List.tabulate (List.length xs, fn i => i + 1), xs))
-      fun checkSlot where' (i, slot) =
+      (* the position after each slot *)
+      fun positions (_, []) = []
+        | positions (pos, s :: rest) =
+            let val pos' = advance (pos, s) in pos' :: positions (pos', rest) end
+      fun checkSlot where' (i, (slot, (n, _))) =
         let
           val here = where' ^ ", slot " ^ Int.toString i ^ ": "
-          val dur = if Rat.num (slotDur slot) >= 0 then []
-                    else [ here ^ "negative duration" ]
+          val early = if n >= 0 then []
+                      else [ here ^ "ends before the start of the part" ]
         in
           case slot of
-              Rest _ => dur
-            | Tone { pitches, vel, ... } =>
-                dur @ range (here ^ "velocity") (0, 127) vel
+              Rest _ => early
+            | Tone { pitches, dur, vel } =>
+                (if Rat.num dur >= 0 then [] else [ here ^ "negative duration" ])
+                @ early @ range (here ^ "velocity") (0, 127) vel
                 @ List.concat
                     (List.map (range (here ^ "MIDI note") (0, 127) o Music.toMidi)
                               pitches)
@@ -297,7 +314,8 @@ struct
         let val here = "part " ^ Int.toString i
         in range (here ^ ": channel") (0, 15) channel
            @ range (here ^ ": program") (0, 127) program
-           @ concatMapi (checkSlot here) slots
+           @ concatMapi (checkSlot here)
+                        (ListPair.zip (slots, positions (start, slots)))
         end
     in
       (* below 4 BPM the microseconds per quarter exceed the 24-bit field *)

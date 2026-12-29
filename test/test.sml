@@ -242,7 +242,25 @@ struct
                  ("part 1, slot 1: MIDI note 128 is not in 0..127",
                   scoreOf [ Score.note (Music.fromMidi 128) Score.quarter 80 ])
       val () = checkInvalid "negative duration"
-                 ("part 1, slot 1: negative duration", scoreOf [ Score.rest (R.rat (~1, 2)) ])
+                 ("part 1, slot 2: negative duration",
+                  scoreOf [ Score.note c4 Score.quarter 80, Score.note c4 (R.rat (~1, 2)) 80 ])
+      val () = checkInvalid "rest back past the start"
+                 ("part 1, slot 1: ends before the start of the part",
+                  scoreOf [ Score.rest (R.rat (~1, 2)) ])
+      val () = checkInvalid "slot after a rest back past the start"
+                 ("part 1, slot 2: ends before the start of the part",
+                  scoreOf [ Score.note c4 Score.quarter 80, Score.rest (R.rat (~3, 2)),
+                            Score.note c4 Score.whole 80 ])
+      val overlap = scoreOf [ Score.note c4 Score.quarter 80, Score.rest (R.rat (~1, 2)),
+                              Score.note (pitch "E4") Score.quarter 80 ]
+      val () = checkInvalid "negative rest for an overlap" ("written", overlap)
+      val () = checkStringList "events of the overlap"
+                 ([ "0 144 [60,80]", "240 144 [64,80]", "480 128 [60,0]", "720 128 [64,0]" ],
+                  List.map absStr (Score.absEvents ppq (hd (#parts overlap))))
+      val () = checkInt "track ends at its last event after a negative last rest"
+                 (480, trackTicks 1 (scoreOf [ Score.note c4 Score.quarter 80,
+                                               Score.rest (R.rat (~1, 2)) ])
+                       handle Score.Invalid _ => ~1)
       val () = checkInvalid "ppq 0" ("ppq 0 is not in 1..32767", withHead (120, 4, 4, 0))
       val () = checkInvalid "ppq 32768" ("ppq 32768 is not in 1..32767", withHead (120, 4, 4, 32768))
       val () = checkInvalid "x/3 time"
@@ -261,6 +279,12 @@ struct
 
       val () = section "Products past 2^31"
       val long = R.rat (4474681, 840)
+      (* the common denominator, 16 * 9 * 5 * 7 * 11 * 13 * 17 * 19 * 23, is past 2^31 *)
+      val mixed = scoreOf (List.map (fn d => Score.note c4 (R.rat (1, d)) 80)
+                                    [ 7, 11, 13, 17, 19, 23, 16, 9, 5 ])
+      val () = checkInt "many different tuplets" (402, trackTicks 1 mixed handle Overflow => ~1)
+      val () = checkInt "partTicks of many different tuplets"
+                 (402, Score.partTicks ppq (hd (#parts mixed)) handle Overflow => ~1)
       fun ratOr f = f () handle Overflow => R.fromInt ~1
       val () = checkInt "beatsToTicks"
                  (2556960, Score.beatsToTicks ppq long handle Overflow => ~1)

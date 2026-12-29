@@ -90,7 +90,8 @@ sig
   (* Everything that keeps a score from being written as MIDI; [] if nothing
      does. Requires tempo 4..60000000, ppq 1..32767, a time signature of
      1..255 over a power of two, channels 0..15, programs, velocities and MIDI
-     notes 0..127, and no negative durations. *)
+     notes 0..127, and no tone of negative duration. A negative rest moves
+     back, for overlapping tones, but not to before the start of the part. *)
   val validate  : score -> string list
   (* absolute-tick note-on/off events for a part, stably ordered by
      (tick, off-before-on, note). A tone that rounds to zero ticks has its on
@@ -100,7 +101,8 @@ sig
   (* delta-time track of note-on/off events only (no meta). *)
   val partTrack : int -> part -> Midi.track
   (* These raise Invalid with the first problem `validate` reports. Each
-     part's track ends at its partTicks, trailing rests included. *)
+     part's track ends at its partTicks, trailing rests included, or at its
+     last event if a negative rest makes that later. *)
   val toSmf     : score -> Midi.smf
   val toBytes   : score -> string
 

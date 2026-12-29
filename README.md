@@ -192,14 +192,14 @@ examples/
   (assets/demo.mid is written by `make example`)
 test/
   harness.sml    shared assertion harness
-  test.sml       rational / tick / transpose / event / .mid vectors (82 checks)
+  test.sml       rational / tick / transpose / event / .mid vectors (89 checks)
   entry.sml / main.sml
 tools/polybuild  Poly/ML build wrapper
 ```
 
 ## Tests
 
-82 deterministic checks: exact rational reduction and arithmetic; note-value to
+89 deterministic checks: exact rational reduction and arithmetic; note-value to
 tick conversion at PPQ 480 (quarter = 480, dotted-quarter = 720, three
 triplet-eighths sum to one quarter = 480); transposition via `sml-music`
 (C4 + a major third = E4); chord and scale construction (C major triad =
