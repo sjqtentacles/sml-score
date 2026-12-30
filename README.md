@@ -12,8 +12,9 @@ seconds), and render it to a byte-identical `.mid` file.
 No FFI, no threads, no clock, no randomness: the same inputs always produce the
 same outputs — and the same `.mid` bytes — under **MLton** and **Poly/ML**.
 Durations are exact rationals of quarter-note beats, so dotted notes and tuplets
-(a triplet eighth is exactly `1/3` of a beat) map to integer MIDI ticks without
-rounding error.
+are exact (a triplet eighth is `1/3` of a beat). Each event's position is rounded
+down to a MIDI tick from its exact beat, so when the PPQ is not divisible by a
+tuplet the error stays under one tick and never accumulates.
 
 - **`Score.Rat`** — a tiny exact rational (reduced `int * int`): `add`, `sub`,
   `mul`, `divide`, `compare`, `toReal`, `toString`.
@@ -29,6 +30,8 @@ rounding error.
 - **Render to MIDI** — `absEvents`, `partTrack`, `toSmf`, `toBytes` (a complete
   format-1 SMF: a conductor track with tempo + time signature, then one track
   per part), with deterministic ordering (offs before ons, then by note).
+  `validate` lists what a MIDI file cannot hold (tempo, channel, velocity, ...);
+  `toSmf` and `toBytes` raise `Invalid` for such a score.
 
 ## API
 
@@ -74,6 +77,8 @@ structure Score : sig
   val partTicks : int -> part -> int  val scoreTicks : score -> int
   val scoreSeconds : score -> real  val noteCount : score -> int
 
+  exception Invalid of string
+  val validate : score -> string list              (* [] = can be written *)
   val absEvents : int -> part -> (int * Midi.event) list
   val partTrack : int -> part -> Midi.track
   val toSmf : score -> Midi.smf  val toBytes : score -> string
@@ -187,14 +192,14 @@ examples/
   (assets/demo.mid is written by `make example`)
 test/
   harness.sml    shared assertion harness
-  test.sml       rational / tick / transpose / event / .mid vectors (51 checks)
+  test.sml       rational / tick / transpose / event / .mid vectors (91 checks)
   entry.sml / main.sml
 tools/polybuild  Poly/ML build wrapper
 ```
 
 ## Tests
 
-51 deterministic checks: exact rational reduction and arithmetic; note-value to
+91 deterministic checks: exact rational reduction and arithmetic; note-value to
 tick conversion at PPQ 480 (quarter = 480, dotted-quarter = 720, three
 triplet-eighths sum to one quarter = 480); transposition via `sml-music`
 (C4 + a major third = E4); chord and scale construction (C major triad =

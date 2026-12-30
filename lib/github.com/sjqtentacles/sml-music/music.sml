@@ -58,7 +58,15 @@ struct
       mk (Vector.sub (sharpLetter, pc), Vector.sub (sharpAcc, pc), oct)
     end
 
-  (* strict integer parse: optional - / ~ then digits only *)
+  (* flat spelling for a pitch class 0..11 *)
+  val flatLetter = Vector.fromList [0, 1, 1, 2, 2, 3, 4, 4, 5, 5, 6, 6]
+  val flatAcc    = Vector.fromList [0, ~1, 0, ~1, 0, 0, ~1, 0, ~1, 0, ~1, 0]
+
+  fun fromMidiFlat m =
+    mk (Vector.sub (flatLetter, m mod 12), Vector.sub (flatAcc, m mod 12), (m div 12) - 1)
+
+  (* strict integer parse: optional - / ~ then digits only; NONE beyond three
+     significant digits, so an octave can never overflow a 32-bit Int *)
   fun parseIntStrict s =
     let
       val cs = String.explode s
@@ -67,8 +75,11 @@ struct
             (#"-" :: t) => (true, t)
           | (#"~" :: t) => (true, t)
           | _ => (false, cs)
+      fun dropZeros (#"0" :: t) = dropZeros t
+        | dropZeros t = t
     in
-      if not (List.null ds) andalso List.all Char.isDigit ds then
+      if not (List.null ds) andalso List.all Char.isDigit ds
+         andalso List.length (dropZeros ds) <= 3 then
         let val mag = List.foldl (fn (c, a) => a * 10 + (Char.ord c - Char.ord #"0")) 0 ds
         in SOME (if neg then ~mag else mag) end
       else NONE
@@ -159,10 +170,13 @@ struct
       | Chromatic       => [0,1,2,3,4,5,6,7,8,9,10,11]
       | WholeTone       => [0,2,4,6,8,10]
 
-  fun isHeptatonic st =
+  (* letter steps from the root, for the scales that are spelled by letter; NONE
+     for the symmetric scales, which have no letter pattern of their own *)
+  fun scaleLetters st =
     case st of
-        MajorPentatonic => false | MinorPentatonic => false
-      | Chromatic => false | WholeTone => false | _ => true
+        MajorPentatonic => SOME [0,1,2,4,5]
+      | MinorPentatonic => SOME [0,2,3,4,6]
+      | Chromatic => NONE | WholeTone => NONE | _ => SOME [0,1,2,3,4,5,6]
 
   (* spell a sequence given a per-note letter step from the root letter. *)
   fun spellByLetters root letterSteps offs =
@@ -191,11 +205,20 @@ struct
   fun scale root st =
     let val offs = scaleOffsets st
     in
-      if isHeptatonic st then
-        spellByLetters root (List.tabulate (List.length offs, fn i => i)) offs
-      else
-        List.map (transpose root) offs
+      case scaleLetters st of
+          SOME steps => spellByLetters root steps offs
+        | NONE =>
+            let
+              (* the root as given, the rest in flats if the root is flat *)
+              val spell = if #acc root < 0 then fromMidiFlat else fromMidi
+            in
+              List.map (fn 0 => root | n => spell (toMidi root + n)) offs
+            end
     end
+
+  (* the pitch a number of letters and semitones away, spelled on that letter *)
+  fun spellStep root (letters, semis) =
+    List.hd (spellByLetters root [letters] [semis])
 
   (* ---- chords ---- *)
   datatype chordType =
@@ -283,9 +306,28 @@ struct
   fun keySignature root =
     List.foldl (fn (p : pitch, a) => a + #acc p) 0 (scale root Major)
 
-  fun relativeMinor root = transpose root (~3)
-  fun relativeMajor root = transpose root 3
+  fun relativeMinor root = spellStep root (~2, ~3)
+  fun relativeMajor root = spellStep root (2, 3)
 
+  (* Entry i is the major tonic whose signature is i fifths above the root's,
+     respelled once a signature would leave the usual range of 6 flats to 6
+     sharps. A tonic k fifths from C is on letter 4*k mod 7, and gains one sharp
+     for every 7 fifths counted from F (k = ~1). *)
   fun circleOfFifths root =
-    List.tabulate (12, fn i => transpose root (7 * i))
+    let
+      val sig0 = keySignature root
+      fun entry 0 = root
+        | entry i =
+            let
+              val k0 = sig0 + i
+              val k = if k0 >= ~6 andalso k0 <= 6 then k0 else (k0 + 5) mod 12 - 5
+              val letter = (4 * k) mod 7
+              val acc = (k + 1) div 7
+              val natural = toMidi root + 7 * i - acc - letterSemi letter
+            in
+              mk (letter, acc, natural div 12 - 1)
+            end
+    in
+      List.tabulate (12, entry)
+    end
 end
